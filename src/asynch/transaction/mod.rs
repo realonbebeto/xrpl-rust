@@ -10,7 +10,7 @@ pub use crate::signing::sign;
 
 use crate::{
     asynch::{
-        account::get_next_valid_seq_number,
+        account::{current_ledger_index, does_account_exist, get_next_valid_seq_number},
         clients::{CommonFields, XRPLAsyncClient},
         ledger::{get_fee, get_latest_validated_ledger_sequence},
         transaction::exceptions::XRPLSignTransactionException,
@@ -34,10 +34,10 @@ use crate::{
     wallet::Wallet,
 };
 
-use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use alloc::{borrow::Cow, collections::btree_map::BTreeMap, format};
+use alloc::{collections::btree_set::BTreeSet, string::String};
 use core::convert::TryInto;
 use core::fmt::Debug;
 use exceptions::XRPLTransactionHelperException;
@@ -152,6 +152,8 @@ where
 
     let mut filled = Vec::with_capacity(raw_txs.len());
 
+    let mut funded: BTreeSet<String> = BTreeSet::new();
+
     for raw in raw_txs.iter_mut() {
         let tx_type = raw.transaction_type()?;
 
@@ -172,6 +174,17 @@ where
         {
             let sequence = match next_sequence.get(&account).copied() {
                 Some(sequence) => sequence,
+                None if funded.contains(&account)
+                    && !does_account_exist(
+                        account.as_str().into(),
+                        client,
+                        Some("current".into()),
+                    )
+                    .await? =>
+                {
+                    // created by an earlier inner tx; initial Sequence == ledger index it's created in
+                    current_ledger_index(client).await?
+                }
                 None => get_next_valid_seq_number(account.as_str().into(), client, None).await?,
             };
 
@@ -196,6 +209,12 @@ where
             && txn_needs_network_id(common_fields.clone())?
         {
             raw.set_field("NetworkID", &common_fields.network_id);
+        }
+
+        if tx_type == TransactionType::Payment {
+            if let Some(dest) = raw.get_field::<String>("Destination")? {
+                funded.insert(dest);
+            }
         }
 
         filled.push(raw.clone());

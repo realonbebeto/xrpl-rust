@@ -41,7 +41,7 @@ use xrpl::{
         transactions::{
             batch::{Batch, BatchFlag, RawTransaction},
             payment::Payment,
-            CommonFields, CommonTransactionBuilder, TransactionType,
+            CommonFields, TransactionType,
         },
         Amount, Model, XRPAmount,
     },
@@ -170,21 +170,21 @@ enum Path {
     Raw,
 }
 
-fn payment_tx(from: &str, to: &str, drops: &str, seq: u32) -> Payment<'static> {
+fn payment_tx(from: &str, to: &str, drops: &str, sequence: Option<u32>) -> Payment<'static> {
     Payment {
         common_fields: CommonFields {
             account: from.to_string().into(),
             transaction_type: TransactionType::Payment,
+            sequence,
             ..Default::default()
         },
         amount: Amount::XRPAmount(XRPAmount::from(drops.to_string())),
         destination: to.to_string().into(),
         ..Default::default()
     }
-    .with_sequence(seq)
 }
 
-fn payment_inner(from: &str, to: &str, drops: &str, seq: u32) -> Value {
+fn payment_inner(from: &str, to: &str, drops: &str, seq: Option<u32>) -> Value {
     json!({
         "TransactionType": "Payment", "Account": from, "Destination": to,
         "Amount": drops, "Sequence": seq, "Fee": "0",
@@ -197,11 +197,11 @@ struct Spec {
     from: String,
     to: String,
     drops: &'static str,
-    seq: u32,
+    seq: Option<u32>,
 }
 
 impl Spec {
-    fn new(from: &str, to: &str, drops: &'static str, seq: u32) -> Self {
+    fn new(from: &str, to: &str, drops: &'static str, seq: Option<u32>) -> Self {
         Self {
             from: from.to_string(),
             to: to.to_string(),
@@ -364,8 +364,13 @@ fn test_typed_and_raw_paths_agree() {
 
     let (w1, w2) = (Wallet::create(None).unwrap(), Wallet::create(None).unwrap());
     let specs = [
-        Spec::new(&w1.classic_address, &w2.classic_address, "1000000", 11),
-        Spec::new(&w2.classic_address, &w1.classic_address, "2000000", 5),
+        Spec::new(
+            &w1.classic_address,
+            &w2.classic_address,
+            "1000000",
+            Some(11),
+        ),
+        Spec::new(&w2.classic_address, &w1.classic_address, "2000000", Some(5)),
     ];
     let batch = Batch::new(
         w1.classic_address.clone(),
@@ -410,14 +415,14 @@ async fn test_batch_all_or_nothing_single_account() {
                     &w1.classic_address,
                     &r1.classic_address,
                     NEW_ACCOUNT,
-                    s1 + 1,
+                    Some(s1 + 1),
                 )
                 .typed(),
                 Spec::new(
                     &w1.classic_address,
                     &r2.classic_address,
                     NEW_ACCOUNT,
-                    s1 + 2,
+                    Some(s1 + 2),
                 )
                 .typed(),
             ],
@@ -451,8 +456,20 @@ async fn test_batch_multi_account_swap() {
             w1.classic_address.clone(),
             BatchFlag::TfAllOrNothing,
             vec![
-                Spec::new(&w1.classic_address, &w2.classic_address, "1000000", s1 + 1).typed(),
-                Spec::new(&w2.classic_address, &w1.classic_address, "2000000", s2).typed(),
+                Spec::new(
+                    &w1.classic_address,
+                    &w2.classic_address,
+                    "1000000",
+                    Some(s1 + 1),
+                )
+                .typed(),
+                Spec::new(
+                    &w2.classic_address,
+                    &w1.classic_address,
+                    "2000000",
+                    Some(s2),
+                )
+                .typed(),
             ],
             None,
         )
@@ -536,9 +553,24 @@ async fn three_party(mode: BatchFlag, order: [usize; 3], path: Path) -> Outcome 
     let s3 = next_seq(c, &w3.classic_address).await.unwrap();
 
     let specs = [
-        Spec::new(&w1.classic_address, &w2.classic_address, UNFUNDED, s1 + 1),
-        Spec::new(&w2.classic_address, &ra.classic_address, NEW_ACCOUNT, s2),
-        Spec::new(&w3.classic_address, &rb.classic_address, NEW_ACCOUNT, s3),
+        Spec::new(
+            &w1.classic_address,
+            &w2.classic_address,
+            UNFUNDED,
+            Some(s1 + 1),
+        ),
+        Spec::new(
+            &w2.classic_address,
+            &ra.classic_address,
+            NEW_ACCOUNT,
+            Some(s2),
+        ),
+        Spec::new(
+            &w3.classic_address,
+            &rb.classic_address,
+            NEW_ACCOUNT,
+            Some(s3),
+        ),
     ];
     let hashes: Vec<String> = specs.iter().map(|s| s.hash(path)).collect();
     let ordered: Vec<&Spec> = order.iter().map(|&i| &specs[i]).collect();
@@ -683,8 +715,20 @@ async fn test_batch_fee_matches_spec_and_underpay_rejected() {
             w1.classic_address.clone(),
             BatchFlag::TfAllOrNothing,
             vec![
-                Spec::new(&w1.classic_address, &w2.classic_address, "1000000", s1 + 1).typed(),
-                Spec::new(&w2.classic_address, &w1.classic_address, "1000000", s2).typed(),
+                Spec::new(
+                    &w1.classic_address,
+                    &w2.classic_address,
+                    "1000000",
+                    Some(s1 + 1),
+                )
+                .typed(),
+                Spec::new(
+                    &w2.classic_address,
+                    &w1.classic_address,
+                    "1000000",
+                    Some(s2),
+                )
+                .typed(),
             ],
             None,
         )
@@ -756,7 +800,7 @@ impl<'a> Single<'a> {
                     &self.w1.classic_address,
                     &self.dest.classic_address,
                     "1000000",
-                    self.seq + i,
+                    Some(self.seq + i),
                 )
             })
             .collect()
@@ -989,9 +1033,9 @@ impl<'a> Party<'a> {
 
     fn inners(&self) -> Vec<Value> {
         vec![
-            payment_inner(self.addr(0), self.addr(2), "1000000", self.s[0] + 1),
-            payment_inner(self.addr(1), self.addr(2), "1000000", self.s[1]),
-            payment_inner(self.addr(2), self.addr(0), "1000000", self.s[2]),
+            payment_inner(self.addr(0), self.addr(2), "1000000", Some(self.s[0] + 1)),
+            payment_inner(self.addr(1), self.addr(2), "1000000", Some(self.s[1])),
+            payment_inner(self.addr(2), self.addr(0), "1000000", Some(self.s[2])),
         ]
     }
 
@@ -1219,9 +1263,9 @@ async fn test_batch_validate_signers_agrees_with_node() {
             p.addr(0).to_string(),
             BatchFlag::TfAllOrNothing,
             vec![
-                Spec::new(p.addr(0), p.addr(2), "1000000", p.s[0] + 1).typed(),
-                Spec::new(p.addr(1), p.addr(2), "1000000", p.s[1]).typed(),
-                Spec::new(p.addr(2), p.addr(0), "1000000", p.s[2]).typed(),
+                Spec::new(p.addr(0), p.addr(2), "1000000", Some(p.s[0] + 1)).typed(),
+                Spec::new(p.addr(1), p.addr(2), "1000000", Some(p.s[1])).typed(),
+                Spec::new(p.addr(2), p.addr(0), "1000000", Some(p.s[2])).typed(),
             ],
             None,
         )
@@ -1245,6 +1289,131 @@ async fn test_batch_validate_signers_agrees_with_node() {
         assert!(full.validate_batch_signers().is_ok());
         test_transaction(&mut full, &p.w[0]).await;
         verify_inner_transactions(p.c, &hashes).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_batch_create_account_and_spend() {
+    with_blockchain_lock(|| async {
+        let c = get_client().await;
+        let w1 = generate_funded_wallet().await;
+        let recipient = Wallet::create(None).expect("Failed to create recipient wallet");
+
+        // recipient doesn't exist on-ledger yet
+        assert_eq!(next_seq(c, &recipient.classic_address).await, None);
+
+        let mut batch = Batch::new(
+            w1.classic_address.clone(),
+            BatchFlag::TfAllOrNothing,
+            vec![
+                // fund (creates the account); must be first
+                Spec::new(
+                    &w1.classic_address,
+                    &recipient.classic_address,
+                    "20000000",
+                    None,
+                )
+                .typed(),
+                // new account spends; Sequence = None -> autofill seeds from ledger index
+                Spec::new(
+                    &recipient.classic_address,
+                    &w1.classic_address,
+                    "1000000",
+                    None,
+                )
+                .typed(),
+            ],
+            None,
+        );
+
+        autofill(&mut batch, c, Some(2)).await.unwrap();
+
+        // new account signs its inner tx with its master key (A.13)
+        let mut combined = sign_and_combine(&batch, &[&recipient]);
+        let hashes = inner_hashes(&combined);
+
+        test_transaction(&mut combined, &w1).await;
+
+        verify_inner_transactions(c, &hashes).await;
+        // initial seq == creation ledger index, +1 after one inner tx
+        let r = next_seq(c, &recipient.classic_address).await.unwrap();
+        assert!(r > 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_batch_create_account_multiple_inner() {
+    with_blockchain_lock(|| async {
+        let c = get_client().await;
+        let w1 = generate_funded_wallet().await;
+        let recipient = Wallet::create(None).expect("Failed to create recipient wallet");
+
+        let mut batch = Batch::new(
+            w1.classic_address.clone(),
+            BatchFlag::TfAllOrNothing,
+            vec![
+                Spec::new(
+                    &w1.classic_address,
+                    &recipient.classic_address,
+                    "30000000",
+                    None,
+                )
+                .typed(),
+                Spec::new(
+                    &recipient.classic_address,
+                    &w1.classic_address,
+                    "1000000",
+                    None,
+                )
+                .typed(),
+                Spec::new(
+                    &recipient.classic_address,
+                    &w1.classic_address,
+                    "2000000",
+                    None,
+                )
+                .typed(), // must be seed + 1
+            ],
+            None,
+        );
+
+        autofill(&mut batch, c, Some(2)).await.unwrap();
+
+        let mut combined = sign_and_combine(&batch, &[&recipient]);
+        let hashes = inner_hashes(&combined);
+
+        test_transaction(&mut combined, &w1).await;
+
+        verify_inner_transactions(c, &hashes).await;
+        assert_eq!(next_seq(c, &w1.classic_address).await, None);
+        // two inner txs from recipient: next seq is creation index + 2
+        let r = next_seq(c, &recipient.classic_address).await.unwrap();
+        assert!(r > 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_batch_autofill_rejects_unfunded_missing_account() {
+    with_blockchain_lock(|| async {
+        let c = get_client().await;
+        let w1 = generate_funded_wallet().await;
+        let ghost = Wallet::create(None).expect("Failed to create wallet");
+
+        // no earlier inner tx funds `ghost`
+        let mut batch = Batch::new(
+            w1.classic_address.clone(),
+            BatchFlag::TfAllOrNothing,
+            vec![
+                Spec::new(&w1.classic_address, &w1.classic_address, "1000000", None).typed(),
+                Spec::new(&ghost.classic_address, &w1.classic_address, "1000000", None).typed(),
+            ],
+            None,
+        );
+
+        assert!(autofill(&mut batch, c, Some(2)).await.is_err());
     })
     .await;
 }
