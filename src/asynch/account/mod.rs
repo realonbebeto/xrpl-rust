@@ -4,7 +4,9 @@ use crate::{
     core::addresscodec::{is_valid_xaddress, xaddress_to_classic_address},
     models::{
         ledger::objects::account_root::AccountRoot,
-        requests::{account_info::AccountInfo, account_tx::AccountTx},
+        requests::{
+            account_info::AccountInfo, account_tx::AccountTx, ledger_current::LedgerCurrent,
+        },
         results::{self},
         XRPAmount,
     },
@@ -107,4 +109,10 @@ where
         client.request(account_tx.into()).await?.try_into()?;
 
     Ok(response)
+}
+
+pub async fn current_ledger_index<C: XRPLAsyncClient>(client: &C) -> XRPLHelperResult<u32> {
+    let resp = client.request(LedgerCurrent::new(None).into()).await?;
+    let res: results::ledger_current::LedgerCurrent = resp.try_into()?;
+    Ok(res.ledger_current_index)
 }
